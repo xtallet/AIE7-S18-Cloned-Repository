@@ -9,6 +9,14 @@ from tavily import TavilyClient
 from duckduckgo_search import DDGS
 
 from langchain_community.utilities import SearxSearchWrapper
+from langchain_community.tools import TavilySearchResults
+from langchain_community.utilities.tavily_search import TavilySearchAPIWrapper
+from langchain_ollama import OllamaEmbeddings
+from langchain_qdrant import QdrantVectorStore
+from langchain_core.documents import Document
+from langchain_core.retrievers import BaseRetriever
+from langchain_core.callbacks.manager import CallbackManagerForRetrieverRun
+
 
 # Constants
 CHARS_PER_TOKEN = 4
@@ -274,6 +282,182 @@ def searxng_search(
     return {"results": results}
 
 
+def create_qdrant_vector_store(
+    collection_name: str,
+    url: str = "127.0.0.1:6334",
+    embedding_model: str = "mxbai-embed-large"
+) -> QdrantVectorStore:
+    """
+    Create or connect to a QDrant vector store.
+    
+    Args:
+        collection_name: Name of the collection
+        url: QDrant server URL (gRPC endpoint)
+        embedding_model: Ollama model for embeddings
+        
+    Returns:
+        QdrantVectorStore instance
+    """
+    try:
+        print(f"🔍 [DEBUG] Creating QDrant vector store...")
+        print(f"🔍 [DEBUG] Collection: {collection_name}")
+        print(f"🔍 [DEBUG] URL: {url}")
+        print(f"🔍 [DEBUG] Embedding model: {embedding_model}")
+        
+        # Initialize embeddings
+        print(f"🔍 [DEBUG] Initializing Ollama embeddings...")
+        embeddings = OllamaEmbeddings(model=embedding_model)
+        print(f"🔍 [DEBUG] Embeddings initialized successfully")
+        
+        # Create or connect to QDrant using the correct syntax
+        print(f"🔍 [DEBUG] Connecting to QDrant...")
+        
+        # Try different initialization methods
+        try:
+            # Method 1: Using from_documents with empty list
+            vector_store = QdrantVectorStore.from_documents(
+                documents=[],  # Empty list to create collection
+                embedding=embeddings,  # Use 'embedding' not 'embeddings'
+                url=url,
+                prefer_grpc=True,
+                collection_name=collection_name
+            )
+            print(f"🔍 [DEBUG] QDrant vector store created successfully using from_documents")
+        except Exception as e1:
+            print(f"🔍 [DEBUG] Method 1 failed: {e1}")
+            try:
+                # Method 2: Direct initialization
+                vector_store = QdrantVectorStore(
+                    collection_name=collection_name,
+                    embedding=embeddings,  # Use 'embedding' not 'embeddings'
+                    url=url,
+                    prefer_grpc=True
+                )
+                print(f"🔍 [DEBUG] QDrant vector store created successfully using direct init")
+            except Exception as e2:
+                print(f"🔍 [DEBUG] Method 2 failed: {e2}")
+                # Method 3: Using client directly
+                from qdrant_client import QdrantClient
+                client = QdrantClient(url=url)
+                vector_store = QdrantVectorStore(
+                    client=client,
+                    collection_name=collection_name,
+                    embedding=embeddings
+                )
+                print(f"🔍 [DEBUG] QDrant vector store created successfully using client")
+        
+        return vector_store
+        
+    except Exception as e:
+        print(f"❌ Error creating QDrant vector store: {e}")
+        import traceback
+        traceback.print_exc()
+        return None
+
+
+def store_documents_in_vector_store(
+    documents: List[str],
+    collection_name: str,
+    url: str = "127.0.0.1:6334",
+    embedding_model: str = "mxbai-embed-large"
+) -> bool:
+    """
+    Store documents in QDrant vector store.
+    
+    Args:
+        documents: List of document strings to store
+        collection_name: Name of the collection
+        url: QDrant server URL
+        embedding_model: Ollama model for embeddings
+        
+    Returns:
+        True if successful, False otherwise
+    """
+    try:
+        # Create vector store
+        vector_store = create_qdrant_vector_store(collection_name, url, embedding_model)
+        if not vector_store:
+            return False
+            
+        # Convert strings to Document objects
+        docs = [Document(page_content=doc, metadata={"source": "web_research"}) for doc in documents]
+        
+        # Add documents to vector store
+        vector_store.add_documents(docs)
+        
+        print(f"✅ Stored {len(documents)} documents in vector store collection: {collection_name}")
+        return True
+        
+    except Exception as e:
+        print(f"❌ Error storing documents in vector store: {e}")
+        return False
+
+
+def search_vector_store(
+    query: str,
+    collection_name: str,
+    url: str = "127.0.0.1:6334",
+    embedding_model: str = "mxbai-embed-large",
+    k: int = 5
+) -> List[Document]:
+    """
+    Search for similar documents in QDrant vector store.
+    
+    Args:
+        query: Search query
+        collection_name: Name of the collection
+        url: QDrant server URL
+        embedding_model: Ollama model for embeddings
+        k: Number of results to return
+        
+    Returns:
+        List of similar documents
+    """
+    try:
+        # Create vector store
+        vector_store = create_qdrant_vector_store(collection_name, url, embedding_model)
+        if not vector_store:
+            return []
+            
+        # Search for similar documents
+        results = vector_store.similarity_search(query, k=k)
+        
+        print(f"🔍 Found {len(results)} similar documents for query: {query}")
+        return results
+        
+    except Exception as e:
+        print(f"❌ Error searching vector store: {e}")
+        return []
+
+
+class QDrantRetriever(BaseRetriever):
+    """Custom retriever for QDrant vector store."""
+    
+    def __init__(
+        self,
+        collection_name: str,
+        url: str = "127.0.0.1:6334",
+        embedding_model: str = "mxbai-embed-large",
+        k: int = 5
+    ):
+        self.collection_name = collection_name
+        self.url = url
+        self.embedding_model = embedding_model
+        self.k = k
+        
+    async def _aget_relevant_documents(
+        self, query: str, *, run_manager: CallbackManagerForRetrieverRun
+    ) -> List[Document]:
+        """Async method to retrieve relevant documents."""
+        return search_vector_store(query, self.collection_name, self.url, self.embedding_model, self.k)
+        
+    def _get_relevant_documents(
+        self, query: str, *, run_manager: CallbackManagerForRetrieverRun
+    ) -> List[Document]:
+        """Sync method to retrieve relevant documents."""
+        return search_vector_store(query, self.collection_name, self.url, self.embedding_model, self.k)
+
+
 @traceable
 def tavily_search(
     query: str, fetch_full_page: bool = True, max_results: int = 3
@@ -385,3 +569,61 @@ def perplexity_search(
         )
 
     return {"results": results}
+
+
+def truncate_text_by_tokens(text: str, max_tokens: int, chars_per_token: int = 4) -> str:
+    """
+    Truncate text to fit within the specified token limit.
+    
+    Args:
+        text: Text to truncate
+        max_tokens: Maximum number of tokens allowed
+        chars_per_token: Average characters per token (default: 4)
+        
+    Returns:
+        Truncated text that fits within token limit
+    """
+    max_chars = max_tokens * chars_per_token
+    
+    if len(text) <= max_chars:
+        return text
+    
+    # Truncate and add ellipsis
+    truncated = text[:max_chars - 3] + "..."
+    return truncated
+
+
+def smart_truncate_sources(sources: List[Dict[str, Any]], max_tokens_per_source: int, max_total_tokens: int) -> str:
+    """
+    Smartly truncate sources to fit within token limits.
+    
+    Args:
+        sources: List of source dictionaries
+        max_tokens_per_source: Maximum tokens per individual source
+        max_total_tokens: Maximum total tokens across all sources
+        
+    Returns:
+        Formatted and truncated sources string
+    """
+    formatted_sources = []
+    current_total_tokens = 0
+    
+    for source in sources:
+        # Format the source - wrap in the expected structure for format_sources
+        source_text = format_sources({"results": [source]})
+        
+        # Calculate tokens for this source
+        source_tokens = len(source_text) // 4  # Approximate tokens
+        
+        # Check if adding this source would exceed total limit
+        if current_total_tokens + source_tokens > max_total_tokens:
+            break
+            
+        # Truncate individual source if needed
+        if source_tokens > max_tokens_per_source:
+            source_text = truncate_text_by_tokens(source_text, max_tokens_per_source)
+            
+        formatted_sources.append(source_text)
+        current_total_tokens += source_tokens
+    
+    return "\n\n".join(formatted_sources)

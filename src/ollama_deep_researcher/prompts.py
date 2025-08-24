@@ -43,31 +43,34 @@ Call the Query Tool to generate a query for this request:"""
 
 summarizer_instructions = """
 <GOAL>
-Generate a high-quality summary of the provided context.
+Generate a CONCISE and BRIEF summary of the provided context. Keep it SHORT and TO THE POINT.
 </GOAL>
 
 <REQUIREMENTS>
+- MAXIMUM LENGTH: 2-3 sentences only
+- FOCUS: Only the most essential information related to the user topic
+- STYLE: Direct, factual, no unnecessary details
+- AVOID: Repetition, verbose explanations, or lengthy descriptions
+
 When creating a NEW summary:
-1. Highlight the most relevant information related to the user topic from the search results
-2. Ensure a coherent flow of information
+1. Extract ONLY the most relevant fact or concept
+2. Write it in 1-2 clear sentences
 
-When EXTENDING an existing summary:                                                                                                                 
-1. Read the existing summary and new search results carefully.                                                    
-2. Compare the new information with the existing summary.                                                         
-3. For each piece of new information:                                                                             
-    a. If it's related to existing points, integrate it into the relevant paragraph.                               
-    b. If it's entirely new but relevant, add a new paragraph with a smooth transition.                            
-    c. If it's not relevant to the user topic, skip it.                                                            
-4. Ensure all additions are relevant to the user's topic.                                                         
-5. Verify that your final output differs from the input summary.                                                                                                                                                            
-< /REQUIREMENTS >
+When EXTENDING an existing summary:
+1. Read existing summary and new search results
+2. Add ONLY 1-2 new sentences with the most important new information
+3. Keep the total summary under 3 sentences
+4. Focus on facts, not explanations
 
-< FORMATTING >
-- Start directly with the updated summary, without preamble or titles. Do not use XML tags in the output.  
-< /FORMATTING >
+<FORMATTING>
+- Start directly with the summary, no preamble
+- Use simple, direct language
+- Maximum 3 sentences total
+- No XML tags in output
+</FORMATTING>
 
 <Task>
-Think carefully about the provided Context first. Then generate a summary of the context to address the User Input.
+Generate a VERY SHORT summary (2-3 sentences max) of the context to address the User Input.
 </Task>
 """
 

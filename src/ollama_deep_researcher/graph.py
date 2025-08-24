@@ -19,6 +19,8 @@ from ollama_deep_researcher.utils import (
     searxng_search,
     strip_thinking_tokens,
     get_config_value,
+    smart_truncate_sources,
+    truncate_text_by_tokens,
 )
 from ollama_deep_researcher.state import (
     SummaryState,
@@ -38,7 +40,7 @@ from ollama_deep_researcher.prompts import (
 from ollama_deep_researcher.lmstudio import ChatLMStudio
 
 # Constants
-MAX_TOKENS_PER_SOURCE = 1000
+MAX_TOKENS_PER_SOURCE = 500  # Reducido de 1000 a 500 para modelos con contexto limitado
 CHARS_PER_TOKEN = 4
 
 def generate_search_query_with_structured_output(
@@ -216,19 +218,19 @@ def web_research(state: SummaryState, config: RunnableConfig):
             fetch_full_page=configurable.fetch_full_page,
             max_results=1,
         )
-        search_str = deduplicate_and_format_sources(
-            search_results,
-            max_tokens_per_source=MAX_TOKENS_PER_SOURCE,
-            fetch_full_page=configurable.fetch_full_page,
+        search_str = smart_truncate_sources(
+            search_results["results"],  # Pass the results list directly
+            max_tokens_per_source=configurable.max_tokens_per_source,
+            max_total_tokens=configurable.max_total_tokens
         )
     elif search_api == "perplexity":
         search_results = perplexity_search(
             state.search_query, state.research_loop_count
         )
-        search_str = deduplicate_and_format_sources(
-            search_results,
-            max_tokens_per_source=MAX_TOKENS_PER_SOURCE,
-            fetch_full_page=configurable.fetch_full_page,
+        search_str = smart_truncate_sources(
+            search_results["results"],  # Pass the results list directly
+            max_tokens_per_source=configurable.max_tokens_per_source,
+            max_total_tokens=configurable.max_total_tokens
         )
     elif search_api == "duckduckgo":
         search_results = duckduckgo_search(
@@ -236,10 +238,10 @@ def web_research(state: SummaryState, config: RunnableConfig):
             max_results=3,
             fetch_full_page=configurable.fetch_full_page,
         )
-        search_str = deduplicate_and_format_sources(
-            search_results,
-            max_tokens_per_source=MAX_TOKENS_PER_SOURCE,
-            fetch_full_page=configurable.fetch_full_page,
+        search_str = smart_truncate_sources(
+            search_results["results"],  # Pass the results list directly
+            max_tokens_per_source=configurable.max_tokens_per_source,
+            max_total_tokens=configurable.max_total_tokens
         )
     elif search_api == "searxng":
         search_results = searxng_search(
@@ -247,10 +249,10 @@ def web_research(state: SummaryState, config: RunnableConfig):
             max_results=3,
             fetch_full_page=configurable.fetch_full_page,
         )
-        search_str = deduplicate_and_format_sources(
-            search_results,
-            max_tokens_per_source=MAX_TOKENS_PER_SOURCE,
-            fetch_full_page=configurable.fetch_full_page,
+        search_str = smart_truncate_sources(
+            search_results["results"],  # Pass the results list directly
+            max_tokens_per_source=configurable.max_tokens_per_source,
+            max_total_tokens=configurable.max_total_tokens
         )
     else:
         raise ValueError(f"Unsupported search API: {configurable.search_api}")
@@ -282,17 +284,29 @@ def summarize_sources(state: SummaryState, config: RunnableConfig):
 
     # Most recent web research
     most_recent_web_research = state.web_research_results[-1]
-
+    
+    # Truncate web research if it exceeds token limits
+    configurable = Configuration.from_runnable_config(config)
+    max_research_tokens = configurable.max_total_tokens // 2  # Reserve half for existing summary
+    truncated_research = truncate_text_by_tokens(
+        most_recent_web_research, 
+        max_research_tokens
+    )
+    
     # Build the human message
     if existing_summary:
+        # Truncate existing summary if needed
+        max_summary_tokens = configurable.max_total_tokens // 2
+        truncated_summary = truncate_text_by_tokens(existing_summary, max_summary_tokens)
+        
         human_message_content = (
-            f"<Existing Summary> \n {existing_summary} \n <Existing Summary>\n\n"
-            f"<New Context> \n {most_recent_web_research} \n <New Context>"
+            f"<Existing Summary> \n {truncated_summary} \n <Existing Summary>\n\n"
+            f"<New Context> \n {truncated_research} \n <New Context>"
             f"Update the Existing Summary with the New Context on this topic: \n <User Input> \n {state.research_topic} \n <User Input>\n\n"
         )
     else:
         human_message_content = (
-            f"<Context> \n {most_recent_web_research} \n <Context>"
+            f"<Context> \n {truncated_research} \n <Context>"
             f"Create a Summary using the Context on this topic: \n <User Input> \n {state.research_topic} \n <User Input>\n\n"
         )
 
@@ -326,6 +340,116 @@ def summarize_sources(state: SummaryState, config: RunnableConfig):
         running_summary = strip_thinking_tokens(running_summary)
 
     return {"running_summary": running_summary}
+
+
+def store_and_search_vector_store(state: SummaryState, config: RunnableConfig):
+    """LangGraph node that stores research results in vector store and performs semantic search.
+    
+    Stores the current web research results in QDrant vector store and performs
+    semantic search to find relevant previous research that might be related.
+    
+    Args:
+        state: Current graph state containing web research results and research topic
+        config: Configuration for the runnable, including vector store settings
+        
+    Returns:
+        Dictionary with state update, including vector_store_documents and semantic_search_results
+    """
+    
+    print("🔍 [DEBUG] store_and_search_vector_store node started")
+    
+    # Get configuration
+    configurable = Configuration.from_runnable_config(config)
+    print(f"🔍 [DEBUG] Configuration loaded: enable_vector_store={configurable.enable_vector_store}")
+    print(f"🔍 [DEBUG] QDrant URL: {configurable.qdrant_url}")
+    print(f"🔍 [DEBUG] Collection name: {configurable.qdrant_collection_name}")
+    print(f"🔍 [DEBUG] Embedding model: {configurable.embedding_model}")
+    
+    # Check if vector store is enabled
+    if not configurable.enable_vector_store:
+        print("⚠️ Vector store is disabled, skipping storage and search")
+        return {
+            "vector_store_documents": [],
+            "semantic_search_results": []
+        }
+    
+    # Get the most recent web research results
+    if not state.web_research_results:
+        print("⚠️ No web research results to store")
+        return {
+            "vector_store_documents": [],
+            "semantic_search_results": []
+        }
+    
+    print(f"🔍 [DEBUG] Total web research results: {len(state.web_research_results)}")
+    print(f"🔍 [DEBUG] Web research results content: {state.web_research_results}")
+    
+    most_recent_web_research = state.web_research_results[-1]
+    print(f"🔍 [DEBUG] Web research content length: {len(most_recent_web_research)} characters")
+    print(f"🔍 [DEBUG] Web research content preview: {most_recent_web_research[:200]}...")
+    
+    try:
+        print("🔍 [DEBUG] Attempting to store documents in vector store...")
+        
+        # Store documents in vector store
+        from ollama_deep_researcher.utils import store_documents_in_vector_store
+        
+        storage_success = store_documents_in_vector_store(
+            documents=[most_recent_web_research],
+            collection_name=configurable.qdrant_collection_name,
+            url=configurable.qdrant_url,
+            embedding_model=configurable.embedding_model
+        )
+        
+        print(f"🔍 [DEBUG] Storage result: {storage_success}")
+        
+        if not storage_success:
+            print("❌ Failed to store documents in vector store")
+            return {
+                "vector_store_documents": [],
+                "semantic_search_results": []
+            }
+        
+        print("🔍 [DEBUG] Attempting semantic search...")
+        
+        # Perform semantic search for related documents
+        from ollama_deep_researcher.utils import search_vector_store
+        
+        # Search for documents related to the research topic
+        related_docs = search_vector_store(
+            query=state.research_topic,
+            collection_name=configurable.qdrant_collection_name,
+            url=configurable.qdrant_url,
+            embedding_model=configurable.embedding_model,
+            k=3  # Get top 3 related documents
+        )
+        
+        print(f"🔍 [DEBUG] Search results: {len(related_docs)} documents found")
+        
+        # Format the search results
+        semantic_results = []
+        for doc in related_docs:
+            semantic_results.append({
+                "content": doc.page_content[:500] + "..." if len(doc.page_content) > 500 else doc.page_content,
+                "metadata": doc.metadata,
+                "relevance_score": "high"  # QDrant similarity search returns most relevant first
+            })
+        
+        print(f"🔍 Found {len(related_docs)} related documents in vector store")
+        
+        return {
+            "vector_store_documents": [most_recent_web_research],
+            "semantic_search_results": semantic_results
+        }
+        
+    except Exception as e:
+        print(f"❌ Error in vector store operations: {e}")
+        import traceback
+        traceback.print_exc()
+        return {
+            "vector_store_documents": [],
+            "semantic_search_results": []
+        }
 
 
 def reflect_on_summary(state: SummaryState, config: RunnableConfig):
@@ -389,10 +513,12 @@ def finalize_summary(state: SummaryState):
 
     Prepares the final output by deduplicating and formatting sources, then
     combining them with the running summary to create a well-structured
-    research report with proper citations.
+    research report with proper citations. Also includes information about
+    related documents found in the vector store.
 
     Args:
-        state: Current graph state containing the running summary and sources gathered
+        state: Current graph state containing the running summary, sources gathered,
+              and vector store information
 
     Returns:
         Dictionary with state update, including running_summary key containing the formatted final summary with sources
@@ -412,8 +538,20 @@ def finalize_summary(state: SummaryState):
 
     # Join the deduplicated sources
     all_sources = "\n".join(unique_sources)
+    
+    # Add vector store information if available
+    vector_store_info = ""
+    if state.vector_store_documents and state.semantic_search_results:
+        vector_store_info = "\n\n### Related Research from Vector Store:\n"
+        for i, result in enumerate(state.semantic_search_results, 1):
+            vector_store_info += f"\n**Related Document {i}:**\n"
+            vector_store_info += f"{result['content']}\n"
+            vector_store_info += f"*Source: {result['metadata'].get('source', 'Unknown')}*\n"
+    
     state.running_summary = (
-        f"## Summary\n{state.running_summary}\n\n ### Sources:\n{all_sources}"
+        f"## Summary\n{state.running_summary}\n\n"
+        f"### Sources:\n{all_sources}"
+        f"{vector_store_info}"
     )
     return {"running_summary": state.running_summary}
 
@@ -451,6 +589,7 @@ builder = StateGraph(
 builder.add_node("generate_query", generate_query)
 builder.add_node("web_research", web_research)
 builder.add_node("summarize_sources", summarize_sources)
+builder.add_node("store_and_search_vector_store", store_and_search_vector_store)
 builder.add_node("reflect_on_summary", reflect_on_summary)
 builder.add_node("finalize_summary", finalize_summary)
 
@@ -458,7 +597,8 @@ builder.add_node("finalize_summary", finalize_summary)
 builder.add_edge(START, "generate_query")
 builder.add_edge("generate_query", "web_research")
 builder.add_edge("web_research", "summarize_sources")
-builder.add_edge("summarize_sources", "reflect_on_summary")
+builder.add_edge("summarize_sources", "store_and_search_vector_store")
+builder.add_edge("store_and_search_vector_store", "reflect_on_summary")
 builder.add_conditional_edges("reflect_on_summary", route_research)
 builder.add_edge("finalize_summary", END)
 

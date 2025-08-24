@@ -17,7 +17,7 @@ class Configuration(BaseModel):
     """The configurable fields for the research assistant."""
 
     max_web_research_loops: int = Field(
-        default=3,
+        default=1,  # Cambiado de 3 a 1 para pruebas más rápidas
         title="Research Depth",
         description="Number of research iterations to perform",
     )
@@ -58,6 +58,38 @@ class Configuration(BaseModel):
         default=False,
         title="Use Tool Calling",
         description="Use tool calling instead of JSON mode for structured output",
+    )
+    # QDrant Vector Store Configuration
+    enable_vector_store: bool = Field(
+        default=True,
+        title="Enable Vector Store",
+        description="Whether to use QDrant vector store for document storage and retrieval",
+    )
+    qdrant_url: str = Field(
+        default="127.0.0.1:6334",
+        title="QDrant URL",
+        description="URL for QDrant vector database (gRPC endpoint)",
+    )
+    qdrant_collection_name: str = Field(
+        default="research_documents",
+        title="QDrant Collection Name",
+        description="Name of the collection to store research documents",
+    )
+    embedding_model: str = Field(
+        default="mxbai-embed-large",
+        title="Embedding Model",
+        description="Ollama model to use for generating embeddings",
+    )
+    # Token Management for Context-Limited Models
+    max_tokens_per_source: int = Field(
+        default=200,  # Reducido de 500 a 200 para pruebas más rápidas
+        title="Max Tokens Per Source",
+        description="Maximum tokens to keep per source to avoid context overflow",
+    )
+    max_total_tokens: int = Field(
+        default=1000,  # Reducido de 3000 a 1000 para pruebas más rápidas
+        title="Max Total Tokens",
+        description="Maximum total tokens to use in prompts to avoid context overflow",
     )
 
     @classmethod
